@@ -3,6 +3,9 @@
 ##
 ## Get latest from https://github.com/github/gitignore/blob/main/VisualStudio.gitignore
 
+# PARA ARCHIVOS .md
+.md
+
 # User-specific files
 *.rsuser
 *.suo
