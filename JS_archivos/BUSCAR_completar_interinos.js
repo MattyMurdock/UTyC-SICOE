@@ -1,245 +1,279 @@
 /**
- * BUSCAR_completar_interinos  (versión sobre ORDENAMIENTO_INTERINOS)
- * ------------------------------------------------------------------
- * Recorre ORDENAMIENTO_INTERINOS (que tiene una columna extra
- * "Fila original" al inicio, por lo que A=0, B=1, ..., y las columnas
- * de datos están desplazadas +1 respecto a BD_RECEPCION).
+ * BUSCAR_completar_interinos (v2 - usando INTERINOS_UNICOS como fuente de verdad)
+ * --------------------------------------------------------------------------------
+ * Busca cada interino de ORDENAMIENTO_INTERINOS en la hoja INTERINOS_UNICOS y
+ * sobrescribe Nombre, CURP, Teléfono, Sexo y Perfil Educativo con los datos
+ * canónicos de esa hoja.
  *
- * Agrupa por interino (union-find con CURP y teléfono) y completa en
- * CADA fila los datos faltantes de:
- *   - Nombre del interino (F -> índice 6)
- *   - CURP             (G -> índice 7)
- *   - Teléfono         (H -> índice 8)
- *   - Sexo             (I -> índice 9)  -> se escribe "Hombre"/"Mujer"
- *   - Perfil Educativo (J -> índice 10)
- *
- * El valor a completar es el MÁS FRECUENTE dentro del grupo.
+ * Estrategia de matching (en orden de prioridad):
+ *   1. CURP (contra la CURP canónica y contra "CURPs (todas)")
+ *   2. Teléfono (contra "Teléfonos (todos)")
+ *   3. Nombre (contra "Nombre del interino" y "Variantes de nombre")
  *
  * ⚠️ MODIFICA ORDENAMIENTO_INTERINOS. HAZ RESPALDO ANTES.
- *    (No elimina filas; solo escribe en celdas vacías.)
- * THis is una copia del original
  */
 function BUSCAR_completar_interinos() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  const HOJA = 'ORDENAMIENTO_INTERINOS';
+  const HOJA_ORD = 'ORDENAMIENTO_INTERINOS';
+  const HOJA_UNICOS = 'INTERINOS_UNICOS';
 
-  const hoja = ss.getSheetByName(HOJA);
-  if (!hoja) {
-    SpreadsheetApp.getUi().alert(`❌ No se encontró la hoja "${HOJA}".\n\nEjecuta primero "Ordenamiento por interino".`);
+  const hojaOrd = ss.getSheetByName(HOJA_ORD);
+  const hojaUnicos = ss.getSheetByName(HOJA_UNICOS);
+
+  if (!hojaOrd) {
+    SpreadsheetApp.getUi().alert(`❌ No se encontró la hoja "${HOJA_ORD}".\n\nEjecuta primero "Ordenamiento por interino".`);
+    return;
+  }
+  if (!hojaUnicos) {
+    SpreadsheetApp.getUi().alert(`❌ No se encontró la hoja "${HOJA_UNICOS}".`);
     return;
   }
 
-  const datos = hoja.getDataRange().getValues();
-  if (datos.length < 2) {
-    SpreadsheetApp.getUi().alert(`La hoja "${HOJA}" no tiene datos.`);
-    return;
-  }
-
-  // ---------- Confirmación ----------
   const resp = SpreadsheetApp.getUi().alert(
-    '⚠️ Este script MODIFICARÁ la hoja "' + HOJA + '":\n\n' +
-    '• Completará celdas vacías de Nombre (F), CURP (G), Teléfono (H),\n' +
-    '  Sexo (I) y Perfil Educativo (J) con el valor más frecuente de\n' +
-    '  cada interino.\n' +
-    '• El sexo se escribirá como "Hombre" o "Mujer".\n' +
+    '⚠️ Este script MODIFICARÁ la hoja "' + HOJA_ORD + '":\n\n' +
+    '• Buscará cada interino en la hoja "' + HOJA_UNICOS + '" (fuente de verdad).\n' +
+    '• Sobrescribirá Nombre, CURP, Teléfono, Sexo y Perfil con los datos canónicos.\n' +
+    '• El sexo/perfil se tomarán de "dato_sexo" y "dato_perfil".\n' +
     '• No elimina filas.\n\n' +
     '¿Deseas continuar? (Asegúrate de tener respaldo)',
     SpreadsheetApp.getUi().ButtonSet.YES_NO
   );
   if (resp !== SpreadsheetApp.getUi().Button.YES) return;
 
-  // ---------- Índices base 0 (con columna extra al inicio) ----------
-  // Col A = "Fila original" (índice 0)
-  // Col B = Gr             (índice 1)
-  // ...
-  // F original (Nombre)   -> índice 6
-  // G original (CURP)     -> índice 7
-  // H original (Teléfono) -> índice 8
-  // I original (Sexo)     -> índice 9
-  // J original (Perfil)   -> índice 10
-  const COL_NOMBRE = 6;   // F
-  const COL_CURP   = 7;   // G
-  const COL_TEL    = 8;   // H
-  const COL_SEXO   = 9;   // I
-  const COL_PERFIL = 10;  // J
-
   // ---------- Normalizadores ----------
   const norm     = (v) => (v === null || v === undefined) ? '' : String(v).trim().toUpperCase().replace(/\s+/g, ' ');
   const normCurp = (v) => norm(v).replace(/[^A-Z0-9]/g, '');
   const normTel  = (v) => norm(v).replace(/[^0-9]/g, '');
+  const rawStr   = (v) => (v === null || v === undefined) ? '' : String(v).trim();
+  const splitMulti = (v) => rawStr(v).split(/[,;\n\r|]+/).map(s => s.trim()).filter(s => s !== '');
 
-  function formatSexo(v) {
-    const s = norm(v);
-    if (s === 'HOMBRE') return 'Hombre';
-    if (s === 'MUJER')  return 'Mujer';
-    return (v === null || v === undefined) ? '' : String(v).trim();
-  }
-
-  const SEXO_VACIOS = new Set(['', 'NO SELECCIONADO', 'NO SELECCIONADA', 'SIN DATO', 'N/A', 'NA', '-']);
-
-  const numFilas = datos.length - 1;
-
-  // ---------- PASO 1: Union-Find por CURP y Teléfono ----------
-  const padre = new Array(numFilas);
-  for (let i = 0; i < numFilas; i++) padre[i] = i;
-
-  function find(x) {
-    while (padre[x] !== x) {
-      padre[x] = padre[padre[x]];
-      x = padre[x];
+  function findCol(header, names) {
+    for (let i = 0; i < header.length; i++) {
+      for (const n of names) {
+        if (header[i] === norm(n)) return i;
+      }
     }
-    return x;
-  }
-  function union(a, b) {
-    const ra = find(a), rb = find(b);
-    if (ra !== rb) padre[rb] = ra;
+    return -1;
   }
 
-  const mapaCurp = new Map();
-  const mapaTel  = new Map();
+  // ---------- Leer INTERINOS_UNICOS ----------
+  const datosUnicos = hojaUnicos.getDataRange().getValues();
+  if (datosUnicos.length < 2) {
+    SpreadsheetApp.getUi().alert(`La hoja "${HOJA_UNICOS}" no tiene datos.`);
+    return;
+  }
 
-  for (let i = 0; i < numFilas; i++) {
-    const fila = datos[i + 1];
-    const nombre = norm(fila[COL_NOMBRE]);
-    const curp   = normCurp(fila[COL_CURP]);
-    const tel    = normTel(fila[COL_TEL]);
+  const headerUnicos = datosUnicos[0].map(h => norm(h));
+  const UC = {
+    nombre:    findCol(headerUnicos, ['Nombre del interino', 'Nombre']),
+    curp:      findCol(headerUnicos, ['CURP']),
+    tels:      findCol(headerUnicos, ['Teléfonos (todos)', 'Telefonos (todos)']),
+    curps:     findCol(headerUnicos, ['CURPs (todas)', 'CURPS (todas)']),
+    variantes: findCol(headerUnicos, ['Variantes de nombre']),
+    sexo:      findCol(headerUnicos, ['dato_sexo']),
+    perfil:    findCol(headerUnicos, ['dato_perfil'])
+  };
 
-    if (!nombre && !curp && !tel) continue;
+  if (UC.nombre < 0 || UC.curp < 0) {
+    SpreadsheetApp.getUi().alert(`❌ No se encontraron columnas requeridas en "${HOJA_UNICOS}" (Nombre / CURP).`);
+    return;
+  }
 
-    if (curp) {
-      if (mapaCurp.has(curp)) union(i, mapaCurp.get(curp));
-      else mapaCurp.set(curp, i);
+  // ---------- Construir índices ----------
+  const porCurp = new Map();
+  const porTel = new Map();
+  const porNombre = new Map();
+
+  for (let i = 1; i < datosUnicos.length; i++) {
+    const fila = datosUnicos[i];
+    const nombreRaw = UC.nombre >= 0 ? rawStr(fila[UC.nombre]) : '';
+    const nombreNorm = norm(nombreRaw);
+    const curpRaw = UC.curp >= 0 ? rawStr(fila[UC.curp]) : '';
+    const curpNorm = normCurp(curpRaw);
+
+    if (!nombreRaw && !curpNorm) continue;
+
+    const telsRaw = UC.tels >= 0 ? splitMulti(fila[UC.tels]) : [];
+    const curpsRaw = UC.curps >= 0 ? splitMulti(fila[UC.curps]) : [];
+    const variantesRaw = UC.variantes >= 0 ? splitMulti(fila[UC.variantes]) : [];
+
+    const reg = {
+      nombreRaw,
+      nombreNorm,
+      curpRaw,
+      curpNorm,
+      telsRaw,
+      telsNorm: telsRaw.map(normTel).filter(x => x),
+      sexoRaw: UC.sexo >= 0 ? rawStr(fila[UC.sexo]) : '',
+      perfilRaw: UC.perfil >= 0 ? rawStr(fila[UC.perfil]) : '',
+      filaUnicos: i + 1
+    };
+
+    // Indexar CURPs (canónica + todas las variantes)
+    const curpsSet = new Set();
+    if (curpNorm) curpsSet.add(curpNorm);
+    for (const c of curpsRaw) {
+      const nc = normCurp(c);
+      if (nc) curpsSet.add(nc);
     }
-    if (tel) {
-      if (mapaTel.has(tel)) union(i, mapaTel.get(tel));
-      else mapaTel.set(tel, i);
+    for (const nc of curpsSet) {
+      if (!porCurp.has(nc)) porCurp.set(nc, reg);
+    }
+
+    // Indexar Teléfonos
+    for (const nt of reg.telsNorm) {
+      if (!porTel.has(nt)) porTel.set(nt, reg);
+    }
+
+    // Indexar Nombres (canónico + variantes)
+    const nombresSet = new Set();
+    if (nombreNorm) nombresSet.add(nombreNorm);
+    for (const nv of variantesRaw) {
+      const nn = norm(nv);
+      if (nn) nombresSet.add(nn);
+    }
+    for (const nn of nombresSet) {
+      if (!porNombre.has(nn)) porNombre.set(nn, reg);
     }
   }
 
-  // ---------- PASO 2: Acumular valores por grupo ----------
-  const grupos = new Map();
+  // ---------- Leer ORDENAMIENTO_INTERINOS ----------
+  const datosOrd = hojaOrd.getDataRange().getValues();
+  if (datosOrd.length < 2) {
+    SpreadsheetApp.getUi().alert(`La hoja "${HOJA_ORD}" no tiene datos.`);
+    return;
+  }
 
-  for (let i = 0; i < numFilas; i++) {
-    const fila = datos[i + 1];
-    const nombre = norm(fila[COL_NOMBRE]);
-    const curp   = normCurp(fila[COL_CURP]);
-    const tel    = normTel(fila[COL_TEL]);
-    const sexoRaw = norm(fila[COL_SEXO]);
-    const perfilRaw = norm(fila[COL_PERFIL]);
+  const headerOrd = datosOrd[0].map(h => norm(h));
+  const OC = {
+    nombre: findCol(headerOrd, ['Nombre', 'Nombre del interino']),
+    curp:   findCol(headerOrd, ['Curp', 'CURP']),
+    tel:    findCol(headerOrd, ['Número Telefónico', 'Numero Telefonico', 'Teléfono', 'Telefono']),
+    sexo:   findCol(headerOrd, ['Sexo']),
+    perfil: findCol(headerOrd, ['Perfil Educativo', 'Perfil'])
+  };
 
-    if (!nombre && !curp && !tel) continue;
+  // Fallback a posiciones fijas si no se detecta por encabezado
+  if (OC.nombre < 0) OC.nombre = 6;
+  if (OC.curp   < 0) OC.curp   = 7;
+  if (OC.tel    < 0) OC.tel    = 8;
+  if (OC.sexo   < 0) OC.sexo   = 9;
+  if (OC.perfil < 0) OC.perfil = 10;
 
-    const raiz = find(i);
-    if (!grupos.has(raiz)) {
-      grupos.set(raiz, {
-        nombres: new Map(),
-        curps: new Map(),
-        tels: new Map(),
-        sexos: new Map(),
-        perfiles: new Map()
+  // ---------- Procesar ----------
+  const cambios = [];
+  const sinMatch = [];
+  const stats = { nombre: 0, curp: 0, tel: 0, sexo: 0, perfil: 0 };
+  let totalConMatch = 0;
+
+  for (let i = 1; i < datosOrd.length; i++) {
+    const fila = datosOrd[i];
+    const nombreActualRaw = rawStr(fila[OC.nombre]);
+    const nombreActualNorm = norm(nombreActualRaw);
+    const curpActualNorm = normCurp(fila[OC.curp]);
+    const telActualNorm = normTel(fila[OC.tel]);
+
+    if (!nombreActualNorm && !curpActualNorm && !telActualNorm) continue;
+
+    // Buscar coincidencia: CURP → Teléfono → Nombre
+    let reg = null;
+    if (curpActualNorm && porCurp.has(curpActualNorm)) {
+      reg = porCurp.get(curpActualNorm);
+    } else if (telActualNorm && porTel.has(telActualNorm)) {
+      reg = porTel.get(telActualNorm);
+    } else if (nombreActualNorm && porNombre.has(nombreActualNorm)) {
+      reg = porNombre.get(nombreActualNorm);
+    }
+
+    if (!reg) {
+      sinMatch.push({
+        fila: i + 1,
+        nombre: nombreActualRaw,
+        curp: rawStr(fila[OC.curp]),
+        tel: rawStr(fila[OC.tel])
       });
+      continue;
     }
-    const g = grupos.get(raiz);
 
-    if (nombre) g.nombres.set(nombre, (g.nombres.get(nombre) || 0) + 1);
-    if (curp)   g.curps.set(curp, (g.curps.get(curp) || 0) + 1);
-    if (tel)    g.tels.set(tel, (g.tels.get(tel) || 0) + 1);
+    totalConMatch++;
 
-    if (!SEXO_VACIOS.has(sexoRaw)) {
-      const prev = g.sexos.get(sexoRaw) || { count: 0, valor: formatSexo(fila[COL_SEXO]) };
-      prev.count++;
-      g.sexos.set(sexoRaw, prev);
+    // --- Nombre (canónico) ---
+    if (reg.nombreRaw && nombreActualRaw !== reg.nombreRaw) {
+      cambios.push({ fila: i, col: OC.nombre, newVal: reg.nombreRaw });
+      stats.nombre++;
     }
-    if (perfilRaw !== '') {
-      g.perfiles.set(perfilRaw, (g.perfiles.get(perfilRaw) || 0) + 1);
-    }
-  }
 
-  // ---------- PASO 3: Valor más frecuente por grupo ----------
-  function masFrecuente(mapa) {
-    let mejor = '', max = 0;
-    for (const [k, v] of mapa.entries()) {
-      if (v > max) { max = v; mejor = k; }
+    // --- CURP (canónica) ---
+    const curpActualRaw = rawStr(fila[OC.curp]);
+    if (reg.curpRaw && curpActualRaw.toUpperCase() !== reg.curpRaw.toUpperCase()) {
+      cambios.push({ fila: i, col: OC.curp, newVal: reg.curpRaw });
+      stats.curp++;
     }
-    return mejor;
-  }
-  function masFrecuenteSexo(mapa) {
-    let mejorValor = '', max = 0;
-    for (const [, obj] of mapa.entries()) {
-      if (obj.count > max) { max = obj.count; mejorValor = obj.valor; }
+
+    // --- Teléfono ---
+    const telActualRaw = rawStr(fila[OC.tel]);
+    if (reg.telsRaw.length > 0) {
+      if (!telActualNorm) {
+        // Vacío → usar el primero
+        cambios.push({ fila: i, col: OC.tel, newVal: reg.telsRaw[0] });
+        stats.tel++;
+      } else {
+        const idx = reg.telsNorm.indexOf(telActualNorm);
+        if (idx >= 0) {
+          // Coincide con una variante conocida → estandarizar formato
+          if (telActualRaw !== reg.telsRaw[idx]) {
+            cambios.push({ fila: i, col: OC.tel, newVal: reg.telsRaw[idx] });
+            stats.tel++;
+          }
+        } else {
+          // No coincide con ninguna → reemplazar por el primero
+          cambios.push({ fila: i, col: OC.tel, newVal: reg.telsRaw[0] });
+          stats.tel++;
+        }
+      }
     }
-    return mejorValor;
-  }
 
-  const representativos = new Map();
-  for (const [raiz, g] of grupos.entries()) {
-    representativos.set(raiz, {
-      nombre: masFrecuente(g.nombres),
-      curp:   masFrecuente(g.curps),
-      tel:    masFrecuente(g.tels),
-      sexo:   masFrecuenteSexo(g.sexos),
-      perfil: masFrecuente(g.perfiles)
-    });
-  }
-
-  // ---------- PASO 4: Detectar celdas a completar ----------
-  const cambios = []; // [filaIdx (0-based en datos), colIdx, valor]
-
-  for (let i = 0; i < numFilas; i++) {
-    const fila = datos[i + 1];
-    const nombre = norm(fila[COL_NOMBRE]);
-    const curp   = normCurp(fila[COL_CURP]);
-    const tel    = normTel(fila[COL_TEL]);
-
-    if (!nombre && !curp && !tel) continue;
-
-    const raiz = find(i);
-    const rep = representativos.get(raiz);
-    if (!rep) continue;
-
-    if (String(fila[COL_NOMBRE] || '').trim() === '' && rep.nombre) {
-      cambios.push([i, COL_NOMBRE, rep.nombre]);
+    // --- Sexo ---
+    if (reg.sexoRaw) {
+      const sexoActualRaw = rawStr(fila[OC.sexo]);
+      if (sexoActualRaw !== reg.sexoRaw) {
+        cambios.push({ fila: i, col: OC.sexo, newVal: reg.sexoRaw });
+        stats.sexo++;
+      }
     }
-    if (String(fila[COL_CURP] || '').trim() === '' && rep.curp) {
-      cambios.push([i, COL_CURP, rep.curp]);
-    }
-    if (String(fila[COL_TEL] || '').trim() === '' && rep.tel) {
-      cambios.push([i, COL_TEL, rep.tel]);
-    }
-    const sexoActual = norm(fila[COL_SEXO]);
-    if (SEXO_VACIOS.has(sexoActual) && rep.sexo) {
-      cambios.push([i, COL_SEXO, rep.sexo]);
-    }
-    if (String(fila[COL_PERFIL] || '').trim() === '' && rep.perfil) {
-      cambios.push([i, COL_PERFIL, rep.perfil]);
+
+    // --- Perfil Educativo ---
+    if (reg.perfilRaw) {
+      const perfilActualRaw = rawStr(fila[OC.perfil]);
+      if (perfilActualRaw !== reg.perfilRaw) {
+        cambios.push({ fila: i, col: OC.perfil, newVal: reg.perfilRaw });
+        stats.perfil++;
+      }
     }
   }
 
-  // ---------- PASO 5: Aplicar cambios ----------
-  // filaIdx es 0-based dentro de datos (datos[0] = encabezado),
-  // así que la fila real en la hoja es filaIdx + 2.
-  for (const [filaIdx, colIdx, valor] of cambios) {
-    hoja.getRange(filaIdx + 2, colIdx + 1).setValue(valor);
+  // ---------- Aplicar cambios ----------
+  for (const c of cambios) {
+    hojaOrd.getRange(c.fila + 1, c.col + 1).setValue(c.newVal);
   }
 
   // ---------- Reporte ----------
-  const porTipo = { nombre: 0, curp: 0, tel: 0, sexo: 0, perfil: 0 };
-  for (const [, colIdx] of cambios) {
-    if (colIdx === COL_NOMBRE) porTipo.nombre++;
-    else if (colIdx === COL_CURP) porTipo.curp++;
-    else if (colIdx === COL_TEL) porTipo.tel++;
-    else if (colIdx === COL_SEXO) porTipo.sexo++;
-    else if (colIdx === COL_PERFIL) porTipo.perfil++;
+  let msg = `✅ Proceso completado en "${HOJA_ORD}" usando "${HOJA_UNICOS}".\n\n`;
+  msg += `Filas con coincidencia: ${totalConMatch}\n`;
+  msg += `Celdas actualizadas: ${cambios.length}\n\n`;
+  msg += `• Nombre: ${stats.nombre}\n`;
+  msg += `• CURP: ${stats.curp}\n`;
+  msg += `• Teléfono: ${stats.tel}\n`;
+  msg += `• Sexo: ${stats.sexo}\n`;
+  msg += `• Perfil: ${stats.perfil}\n`;
+
+  if (sinMatch.length > 0) {
+    msg += `\n⚠️ ${sinMatch.length} filas SIN coincidencia en "${HOJA_UNICOS}":\n`;
+    msg += '(mostrando hasta 10)\n';
+    for (const nm of sinMatch.slice(0, 10)) {
+      msg += `  • Fila ${nm.fila}: ${nm.nombre} | ${nm.curp} | ${nm.tel}\n`;
+    }
   }
 
-  SpreadsheetApp.getUi().alert(
-    `✅ Proceso "BUSCAR_completar_interinos" completado en "${HOJA}".\n\n` +
-    `Celdas completadas: ${cambios.length}\n\n` +
-    `• Nombre: ${porTipo.nombre}\n` +
-    `• CURP: ${porTipo.curp}\n` +
-    `• Teléfono: ${porTipo.tel}\n` +
-    `• Sexo: ${porTipo.sexo}\n` +
-    `• Perfil: ${porTipo.perfil}\n\n` +
-    `Revisa la hoja "${HOJA}".`
-  );
+  SpreadsheetApp.getUi().alert(msg);
 }
