@@ -2,16 +2,18 @@
  * Llenar_Eliminar_interinos
  * ------------------------------------------------------------------
  * 1) Usa ORDENAMIENTO_INTERINOS (que tiene columna "Fila original")
- *    para completar en BD_RECEPCION las celdas vacías de:
- *      - Nombre (F), CURP (G), Teléfono (H), Sexo (I), Perfil (J)
- *    localizando cada registro por su número de fila original.
+ *    para CORREGIR en BD_RECEPCION los campos:
+ *      - Nombre (F), CURP (G), Número Telefónico (H), Sexo (I),
+ *        Perfil Educativo (J)
+ *    tomando los datos de ORDENAMIENTO_INTERINOS como VERDADEROS.
+ *    Se localiza cada registro por su número de fila original.
  *
  * 2) Después, para cada interino en BD_RECEPCION, si hay más de 1
  *    fila con titular (M) y periodo (O) AMBOS vacíos, conserva 1 y
  *    elimina las demás. Las filas con titular, con periodo, o con
  *    ambos, se conservan siempre.
  *
- * ⚠️ MODIFICA BD_RECEPCION (completa celdas y elimina filas).
+ * ⚠️ MODIFICA BD_RECEPCION (corrige celdas y elimina filas).
  *    HAZ RESPALDO ANTES.
  */
 function Llenar_Eliminar_interinos() {
@@ -34,8 +36,10 @@ function Llenar_Eliminar_interinos() {
   // ---------- Confirmación ----------
   const resp = SpreadsheetApp.getUi().alert(
     '⚠️ Este script MODIFICARÁ la hoja "' + HOJA_BD + '":\n\n' +
-    '1) Completará celdas vacías (Nombre, CURP, Teléfono, Sexo, Perfil)\n' +
-    '   usando ORDENAMIENTO_INTERINOS.\n' +
+    '1) CORREGIRÁ las celdas (Nombre, CURP, Número Telefónico, Sexo,\n' +
+    '   Perfil Educativo) tomando como VERDADEROS los datos de\n' +
+    '   "' + HOJA_ORDEN + '". Si el valor de ORDENAMIENTO difiere\n' +
+    '   del actual en BD, se sobrescribe.\n' +
     '2) Eliminará filas duplicadas donde titular y periodo estén\n' +
     '   AMBOS vacíos, conservando solo 1 por interino.\n\n' +
     '¿Deseas continuar? (Asegúrate de tener respaldo)',
@@ -44,6 +48,14 @@ function Llenar_Eliminar_interinos() {
   if (resp !== SpreadsheetApp.getUi().Button.YES) return;
 
   // ---------- Índices en BD_RECEPCION (base 0) ----------
+  // Gr(0), Estatus(1), Fecha(2), No.Oficio(3), Solicita(4),
+  // Nombre(5), Curp(6), Número Telefónico(7), Sexo(8),
+  // Perfil Educativo(9), Opciones de Municipios(10),
+  // Tipo de Interinato(11), Nombre del titular(12),
+  // Motivo de Interinato(13), Periodo de Interinato(14),
+  // Nivel Educativo(15), Escuela Asignada(16),
+  // Horas Asignadas(17), Municipio Asignado(18),
+  // Observación(19), Continuidad(20), Registro USICAMM(21)
   const BD = {
     NOMBRE:  5,   // F
     CURP:    6,   // G
@@ -55,14 +67,14 @@ function Llenar_Eliminar_interinos() {
   };
 
   // ---------- Índices en ORDENAMIENTO_INTERINOS (base 0) ----------
-  // Col 0 = "Fila original"
-  // Col 1 = Gr (A original)
-  // ...
-  // F original (Nombre)   -> 6
-  // G original (CURP)     -> 7
-  // H original (Teléfono) -> 8
-  // I original (Sexo)     -> 9
-  // J original (Perfil)   -> 10
+  // Fila original(0), Gr(1), Estatus(2), Fecha(3), No.Oficio(4),
+  // Solicita(5), Nombre(6), Curp(7), Número Telefónico(8),
+  // Sexo(9), Perfil Educativo(10), Opciones de Municipios(11),
+  // Tipo de Interinato(12), Nombre del titular(13),
+  // Motivo de Interinato(14), Periodo de Interinato(15),
+  // Nivel Educativo(16), Escuela Asignada(17),
+  // Horas Asignadas(18), Municipio Asignado(19),
+  // Observación(20), Continuidad(21), Registro USICAMM(22)
   const ORD = {
     FILA_ORIG: 0,
     NOMBRE:    6,
@@ -73,18 +85,17 @@ function Llenar_Eliminar_interinos() {
   };
 
   // ---------- Normalizadores ----------
-  const norm     = (v) => (v === null || v === undefined) ? '' : String(v).trim().toUpperCase().replace(/\s+/g, ' ');
-  const SEXO_VACIOS = new Set(['', 'NO SELECCIONADO', 'NO SELECCIONADA', 'SIN DATO', 'N/A', 'NA', '-']);
+  const norm = (v) => (v === null || v === undefined) ? '' : String(v).trim().toUpperCase().replace(/\s+/g, ' ');
 
   function formatSexo(v) {
     const s = norm(v);
-    if (s === 'HOMBRE') return 'Hombre';
-    if (s === 'MUJER')  return 'Mujer';
+    if (s === 'HOMBRE' || s === 'MASCULINO' || s === 'H') return 'Hombre';
+    if (s === 'MUJER'  || s === 'FEMENINO'  || s === 'F') return 'Mujer';
     return (v === null || v === undefined) ? '' : String(v).trim();
   }
 
-  // ---------- PASO 1: Mapa fila original -> valores representativos ----------
-  // Recorremos ORDENAMIENTO_INTERINOS y para cada "Fila original" guardamos
+  // ---------- PASO 1: Mapa fila original -> valores de ORDENAMIENTO ----------
+  // Recorremos ORDENAMIENTO_INTERINOS y guardamos, para cada "Fila original",
   // los valores de Nombre/CURP/Tel/Sexo/Perfil tal como vienen ahí.
   const porFilaOriginal = new Map(); // numFilaBD (1-based) -> {nombre, curp, tel, sexo, perfil}
 
@@ -102,8 +113,11 @@ function Llenar_Eliminar_interinos() {
     });
   }
 
-  // ---------- PASO 2: Completar celdas vacías en BD_RECEPCION ----------
-  const cambios = []; // [filaIdx0, colIdx, valor]
+  // ---------- PASO 2: Corregir celdas en BD_RECEPCION ----------
+  // Regla: si ORDENAMIENTO trae un valor no vacío para el campo,
+  // se toma como VERDADERO y se sobrescribe en BD (si difiere).
+  // Si ORDENAMIENTO viene vacío, se conserva el valor actual de BD.
+  const cambios = []; // [filaIdx0, colIdx, valorNuevo]
 
   for (let i = 1; i < datosBD.length; i++) {
     const numFilaBD = i + 1; // 1-based incluyendo encabezado
@@ -113,25 +127,40 @@ function Llenar_Eliminar_interinos() {
     const fila = datosBD[i];
 
     // Nombre
-    if (String(fila[BD.NOMBRE] || '').trim() === '' && rep.nombre) {
-      cambios.push([i, BD.NOMBRE, rep.nombre]);
+    if (rep.nombre) {
+      const actual = String(fila[BD.NOMBRE] || '').trim();
+      if (actual !== rep.nombre) {
+        cambios.push([i, BD.NOMBRE, rep.nombre]);
+      }
     }
     // CURP
-    if (String(fila[BD.CURP] || '').trim() === '' && rep.curp) {
-      cambios.push([i, BD.CURP, rep.curp]);
+    if (rep.curp) {
+      const actual = String(fila[BD.CURP] || '').trim();
+      if (actual !== rep.curp) {
+        cambios.push([i, BD.CURP, rep.curp]);
+      }
     }
-    // Teléfono
-    if (String(fila[BD.TEL] || '').trim() === '' && rep.tel) {
-      cambios.push([i, BD.TEL, rep.tel]);
+    // Número Telefónico
+    if (rep.tel) {
+      const actual = String(fila[BD.TEL] || '').trim();
+      if (actual !== rep.tel) {
+        cambios.push([i, BD.TEL, rep.tel]);
+      }
     }
-    // Sexo
-    const sexoActual = norm(fila[BD.SEXO]);
-    if (SEXO_VACIOS.has(sexoActual) && rep.sexo) {
-      cambios.push([i, BD.SEXO, formatSexo(rep.sexo)]);
+    // Sexo (se formatea a "Hombre"/"Mujer" cuando aplica)
+    if (rep.sexo) {
+      const sexoFormateado = formatSexo(rep.sexo);
+      const actual = String(fila[BD.SEXO] || '').trim();
+      if (actual !== sexoFormateado) {
+        cambios.push([i, BD.SEXO, sexoFormateado]);
+      }
     }
-    // Perfil
-    if (String(fila[BD.PERFIL] || '').trim() === '' && rep.perfil) {
-      cambios.push([i, BD.PERFIL, rep.perfil]);
+    // Perfil Educativo
+    if (rep.perfil) {
+      const actual = String(fila[BD.PERFIL] || '').trim();
+      if (actual !== rep.perfil) {
+        cambios.push([i, BD.PERFIL, rep.perfil]);
+      }
     }
   }
 
@@ -145,7 +174,7 @@ function Llenar_Eliminar_interinos() {
 
   // ---------- PASO 3: Detectar filas a eliminar ----------
   // Agrupamos por interino usando CURP normalizada (o teléfono, o nombre)
-  // tal como vienen ya completos en BD_RECEPCION.
+  // tal como vienen ya corregidos en BD_RECEPCION.
   const normCurp = (v) => norm(v).replace(/[^A-Z0-9]/g, '');
   const normTel  = (v) => norm(v).replace(/[^0-9]/g, '');
 
@@ -184,6 +213,8 @@ function Llenar_Eliminar_interinos() {
   for (const g of grupos.values()) {
     // Regla: si hay más de 1 fila con titular y periodo AMBOS vacíos,
     // conservar la primera y eliminar las demás.
+    // Ejemplo: 5 registros del mismo interino, 3 con titular y periodo
+    // vacíos -> se borran 2 de esos 3, quedando 3 registros en total.
     if (g.filasVacias.length > 1) {
       for (let k = 1; k < g.filasVacias.length; k++) {
         filasAEliminar.add(g.filasVacias[k]);
@@ -209,12 +240,12 @@ function Llenar_Eliminar_interinos() {
 
   SpreadsheetApp.getUi().alert(
     `✅ Proceso "Llenar_Eliminar_interinos" completado.\n\n` +
-    `• Celdas completadas: ${cambios.length}\n` +
+    `• Celdas corregidas: ${cambios.length}\n` +
     `   - Nombre: ${porTipo.nombre}\n` +
     `   - CURP: ${porTipo.curp}\n` +
-    `   - Teléfono: ${porTipo.tel}\n` +
+    `   - Número Telefónico: ${porTipo.tel}\n` +
     `   - Sexo: ${porTipo.sexo}\n` +
-    `   - Perfil: ${porTipo.perfil}\n\n` +
+    `   - Perfil Educativo: ${porTipo.perfil}\n\n` +
     `• Filas eliminadas (duplicados vacíos): ${filasAEliminar.size}\n\n` +
     `Revisa la hoja "${HOJA_BD}".`
   );
