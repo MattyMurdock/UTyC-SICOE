@@ -1,4 +1,6 @@
 const CONFIG = {
+//Pegar info uncimaente en ACTUALIZACIONES
+
   HOJA_MONITOR: 'Monitor_incidencias_16_dic_2026',
   HOJA_ACTUALIZACIONES: 'Actualizaciones',
   HOJA_SEE: 'INCIDENCIAS_SEE',
